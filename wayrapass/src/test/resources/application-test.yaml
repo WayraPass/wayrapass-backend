@@ -10,3 +10,5 @@ spring:
 app:
   trip-lifecycle:
     enabled: false
+jwt:
+  secret: test-only-jwt-secret-must-not-be-used-outside-automated-tests-2026

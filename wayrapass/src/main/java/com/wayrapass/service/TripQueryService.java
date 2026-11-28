@@ -34,6 +34,15 @@ public class TripQueryService {
     @Transactional
     public TripQueryResponses.CurrentTripResponse myCurrentTrip() {
         Student student = studentAccess.requireCurrentStudent();
+        return currentTrip(student);
+    }
+
+    @Transactional
+    public TripQueryResponses.CurrentTripResponse familyCurrentTrip(Long studentId) {
+        return currentTrip(studentAccess.requireFamilyStudent(studentId));
+    }
+
+    private TripQueryResponses.CurrentTripResponse currentTrip(Student student) {
         CurrentTripSelection selection = resolveCurrentTrip(student);
         if (selection.trip() == null) {
             return new TripQueryResponses.CurrentTripResponse(
@@ -161,6 +170,8 @@ public class TripQueryService {
                 route.getId(),
                 route.getCode(),
                 route.getName(),
+                route.getOrigin(),
+                route.getDestination(),
                 trip.getStatus(),
                 trip.getScheduledStartAt(),
                 trip.getScheduledEndAt(),
@@ -174,7 +185,8 @@ public class TripQueryService {
                 locationStatus(trip.getId(), now),
                 stopArrivalEstimate(trip, stop, now),
                 universityArrivalEstimate(trip, now),
-                driverCredential(trip.getDriver())
+                driverCredential(trip.getDriver()),
+                incidentItems(trip.getId())
         );
     }
 
