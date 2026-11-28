@@ -325,13 +325,18 @@ public class AgentService {
     }
 
     private boolean isReassignmentIntent(String normalized) {
-        boolean resource = normalized.contains("unidad") || normalized.contains("vehículo") || normalized.contains("vehiculo") || normalized.contains("conductor");
-        boolean change = normalized.contains("reasigna") || normalized.contains("reasignar") || normalized.contains("cambia") || normalized.contains("cambiar") || normalized.contains("otra unidad") || normalized.contains("busca");
+        boolean resource = normalized.contains("unidad") || normalized.contains("vehículo") || normalized.contains("vehiculo")
+                || normalized.contains("conductor") || normalized.contains("chofer");
+        boolean change = normalized.contains("reasigna") || normalized.contains("reasignar") || normalized.contains("cambia")
+                || normalized.contains("cambiar") || normalized.contains("modifica") || normalized.contains("modificar")
+                || normalized.contains("asigna") || normalized.contains("asignar") || normalized.contains("otra unidad")
+                || normalized.contains("otro conductor") || normalized.contains("otro chofer") || normalized.contains("busca");
         return resource && change;
     }
 
     private String reassignmentResourceType(String normalized) {
-        return normalized.contains("conductor") ? "DRIVER" : normalized.contains("unidad") || normalized.contains("vehículo") || normalized.contains("vehiculo") ? "VEHICLE" : "UNKNOWN";
+        return normalized.contains("conductor") || normalized.contains("chofer") ? "DRIVER"
+                : normalized.contains("unidad") || normalized.contains("vehículo") || normalized.contains("vehiculo") ? "VEHICLE" : "UNKNOWN";
     }
 
     private boolean asksForReassignmentTrips(String normalized) {

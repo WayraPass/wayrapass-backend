@@ -142,6 +142,14 @@ class AgentServiceCoordinatorReportTest {
     }
 
     @Test
+    void driverReassignmentRecognizesNaturalChoferWording() {
+        var response = service.chat(new ChatRequest("Quiero cambiar chofer de la ruta UPC-MON-SMI-01"));
+
+        assertEquals("Indica qué viaje u horario de UPC-MON-SMI-01 deseas reasignar.", response.message());
+        verify(coordinatorTools, never()).getRouteOperationalReport(eq("UPC-MON-SMI-01"), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
     void operationalRouteReportStillUsesUs25() {
         var response = service.chat(new ChatRequest("Genera un reporte operativo de la ruta UPC-MON-SMI-01"));
 
@@ -350,6 +358,43 @@ class AgentServiceCoordinatorReportTest {
         verify(reassignmentTools).proposeReassignment(17L, "DRIVER", 3L);
     }
 
+    @Test
+    void driverReassignmentExecutesOnlyAfterExplicitConfirmation() {
+        service.chat(new ChatRequest("Necesito reasignar un conductor disponible a la ruta UPC-MON-SMI-01"));
+        when(reassignmentTools.findRelevantTrips("UPC-MON-SMI-01")).thenReturn(List.of(trip(17L, 15, 20)));
+        when(reassignmentTools.findReassignmentOptions(17L, "UPC-MON-SMI-01")).thenReturn(driverOptions(17L, "Conductor 2 Prueba", "LIC-002"));
+        service.chat(new ChatRequest("15:20"));
+        when(reassignmentTools.proposeReassignment(17L, "DRIVER", 3L)).thenReturn(driverAction(73L, com.wayrapass.model.AiActionStatus.PENDING));
+
+        var proposal = service.chat(new ChatRequest("Conductor 2 Prueba"));
+        var pending = pendingAction(73L);
+        pending.setActionType(com.wayrapass.model.AiActionType.REASSIGN_DRIVER);
+        when(aiActions.findFirstByRequestedByIdAndStatusOrderByCreatedAtDesc(77L, com.wayrapass.model.AiActionStatus.PENDING))
+                .thenReturn(java.util.Optional.of(pending));
+        when(reassignmentTools.confirmReassignment(73L)).thenReturn(driverAction(73L, com.wayrapass.model.AiActionStatus.EXECUTED));
+
+        var confirmation = service.chat(new ChatRequest("Sí, confirma la reasignación"));
+
+        assertTrue(proposal.message().contains("¿Confirmas"));
+        assertEquals("Conductor reasignado correctamente.", confirmation.message());
+        verify(reassignmentTools).proposeReassignment(17L, "DRIVER", 3L);
+        verify(reassignmentTools).confirmReassignment(73L);
+    }
+
+    @Test
+    void unavailableDriverNeverCreatesAProposalAndKeepsAlternativesVisible() {
+        service.chat(new ChatRequest("Necesito reasignar un conductor disponible a la ruta UPC-MON-SMI-01"));
+        when(reassignmentTools.findRelevantTrips("UPC-MON-SMI-01")).thenReturn(List.of(trip(17L, 15, 20)));
+        when(reassignmentTools.findReassignmentOptions(17L, "UPC-MON-SMI-01")).thenReturn(driverOptions(17L, "Conductor 1 Prueba", "LIC-001"));
+        service.chat(new ChatRequest("15:20"));
+
+        var response = service.chat(new ChatRequest("Conductor no disponible"));
+
+        assertTrue(response.message().contains("no se encuentra entre las alternativas disponibles"));
+        assertTrue(response.message().contains("Conductor 1 Prueba"));
+        verify(reassignmentTools, never()).proposeReassignment(eq(17L), eq("DRIVER"), org.mockito.ArgumentMatchers.anyLong());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"cancelar", "cancelarla", "nono, cancelar reasignacion", "No hagas el cambio", "Olvídalo", "mejor no"})
     void pendingReassignmentRecognizesNaturalCancellationWithoutExecuting(String cancellation) {
@@ -415,6 +460,11 @@ class AgentServiceCoordinatorReportTest {
     private com.wayrapass.dto.response.OperationalResponses.AiAction action(Long id, com.wayrapass.model.AiActionStatus status) {
         return new com.wayrapass.dto.response.OperationalResponses.AiAction(id, 17L,
                 com.wayrapass.model.AiActionType.REASSIGN_VEHICLE, status, null, 5L);
+    }
+
+    private com.wayrapass.dto.response.OperationalResponses.AiAction driverAction(Long id, com.wayrapass.model.AiActionStatus status) {
+        return new com.wayrapass.dto.response.OperationalResponses.AiAction(id, 17L,
+                com.wayrapass.model.AiActionType.REASSIGN_DRIVER, status, 3L, null);
     }
 
     private com.wayrapass.model.AiActionRequest pendingAction(Long id) {

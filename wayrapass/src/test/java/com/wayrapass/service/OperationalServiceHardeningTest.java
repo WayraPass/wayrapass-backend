@@ -2,6 +2,7 @@ package com.wayrapass.service;
 
 import com.wayrapass.dto.request.OperationalRequests;
 import com.wayrapass.exception.BusinessRuleException;
+import com.wayrapass.exception.ConflictException;
 import com.wayrapass.model.*;
 import com.wayrapass.repository.*;
 import com.wayrapass.security.CurrentUser;
@@ -167,6 +168,65 @@ class OperationalServiceHardeningTest {
 
         assertEquals(11L, result.driverId());
         assertTrue(result.wasReassigned());
+    }
+
+    @Test
+    void confirmedDriverProposalPersistsOnlyTheDriverReassignment() {
+        Trip target = trip(TripStatus.SCHEDULED);
+        target.setDriver(driver(10L, 20L));
+        Vehicle assignedVehicle = vehicle(12L, VehicleOperationalStatus.AVAILABLE);
+        target.setVehicle(assignedVehicle);
+        Driver replacement = driver(11L, 21L);
+        AiActionRequest proposal = new AiActionRequest();
+        proposal.setId(71L);
+        proposal.setRequestedBy(coordinator);
+        proposal.setTrip(target);
+        proposal.setActionType(AiActionType.REASSIGN_DRIVER);
+        proposal.setProposedDriver(replacement);
+        proposal.setStatus(AiActionStatus.PENDING);
+        when(aiRequests.findById(71L)).thenReturn(Optional.of(proposal));
+        when(current.require()).thenReturn(coordinator);
+        when(trips.findByIdForUpdate(30L)).thenReturn(Optional.of(target));
+        when(drivers.findByIdForUpdate(11L)).thenReturn(Optional.of(replacement));
+
+        var result = service.confirm(71L);
+
+        assertEquals(AiActionStatus.EXECUTED, result.status());
+        assertSame(replacement, target.getDriver());
+        assertSame(assignedVehicle, target.getVehicle());
+        assertTrue(target.isWasReassigned());
+        assertSame(coordinator, proposal.getConfirmedBy());
+        assertNotNull(proposal.getConfirmedAt());
+        assertNotNull(proposal.getExecutedAt());
+    }
+
+    @Test
+    void confirmationRejectsAnAlreadyProcessedDriverProposal() {
+        AiActionRequest proposal = new AiActionRequest();
+        proposal.setId(71L);
+        proposal.setRequestedBy(coordinator);
+        proposal.setStatus(AiActionStatus.EXECUTED);
+        when(aiRequests.findById(71L)).thenReturn(Optional.of(proposal));
+        when(current.require()).thenReturn(coordinator);
+
+        assertThrows(ConflictException.class, () -> service.confirm(71L));
+
+        verifyNoInteractions(trips);
+    }
+
+    @Test
+    void confirmationRejectsADriverProposalOwnedByAnotherCoordinator() {
+        User requester = user(2L, Role.COORDINATOR);
+        AiActionRequest proposal = new AiActionRequest();
+        proposal.setId(71L);
+        proposal.setRequestedBy(requester);
+        proposal.setStatus(AiActionStatus.PENDING);
+        when(aiRequests.findById(71L)).thenReturn(Optional.of(proposal));
+        when(current.require()).thenReturn(coordinator);
+
+        assertThrows(AccessDeniedException.class, () -> service.confirm(71L));
+
+        verifyNoInteractions(trips);
     }
 
     @Test
