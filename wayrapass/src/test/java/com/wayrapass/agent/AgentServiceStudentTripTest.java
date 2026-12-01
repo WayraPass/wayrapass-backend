@@ -6,6 +6,7 @@ import com.wayrapass.agent.dto.NextTripSummary;
 import com.wayrapass.agent.dto.RouteDetailSummary;
 import com.wayrapass.agent.tools.WayriaCoordinatorTools;
 import com.wayrapass.agent.tools.WayriaReassignmentTools;
+import com.wayrapass.agent.tools.WayriaEnrollmentTools;
 import com.wayrapass.agent.tools.WayriaTools;
 import com.wayrapass.model.Role;
 import com.wayrapass.model.TripStatus;
@@ -34,6 +35,7 @@ class AgentServiceStudentTripTest {
     @Mock private WayriaTools tools;
     @Mock private WayriaCoordinatorTools coordinatorTools;
     @Mock private WayriaReassignmentTools reassignmentTools;
+    @Mock private WayriaEnrollmentTools enrollmentTools;
     @Mock private AiActionRequestRepository aiActions;
     @Mock private PunctualityAnalyticsService analytics;
 
@@ -42,7 +44,7 @@ class AgentServiceStudentTripTest {
     @BeforeEach
     void setUp() {
         service = new AgentService(studentFamilyChatClient, coordinatorChatClient, currentUser, tools,
-                coordinatorTools, reassignmentTools, aiActions, analytics);
+                coordinatorTools, reassignmentTools, enrollmentTools, aiActions, analytics);
         User student = new User();
         student.setId(9L);
         student.setRole(Role.STUDENT);

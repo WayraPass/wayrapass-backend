@@ -3,6 +3,7 @@ package com.wayrapass.agent;
 import com.wayrapass.agent.dto.ChatRequest;
 import com.wayrapass.agent.tools.WayriaCoordinatorTools;
 import com.wayrapass.agent.tools.WayriaReassignmentTools;
+import com.wayrapass.agent.tools.WayriaEnrollmentTools;
 import com.wayrapass.repository.AiActionRequestRepository;
 import com.wayrapass.agent.tools.WayriaTools;
 import com.wayrapass.dto.response.ReportResponses;
@@ -49,6 +50,7 @@ class AgentServiceCoordinatorReportTest {
     @Mock private WayriaTools tools;
     @Mock private WayriaCoordinatorTools coordinatorTools;
     @Mock private WayriaReassignmentTools reassignmentTools;
+    @Mock private WayriaEnrollmentTools enrollmentTools;
     @Mock private AiActionRequestRepository aiActions;
     @Mock private PunctualityAnalyticsService analytics;
 
@@ -56,7 +58,7 @@ class AgentServiceCoordinatorReportTest {
 
     @BeforeEach
     void setUp() {
-        service = new AgentService(studentFamilyChatClient, coordinatorChatClient, currentUser, tools, coordinatorTools, reassignmentTools, aiActions, analytics);
+        service = new AgentService(studentFamilyChatClient, coordinatorChatClient, currentUser, tools, coordinatorTools, reassignmentTools, enrollmentTools, aiActions, analytics);
         User coordinator = new User();
         coordinator.setId(77L);
         coordinator.setRole(Role.COORDINATOR);
