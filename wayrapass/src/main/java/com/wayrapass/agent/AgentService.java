@@ -7,9 +7,12 @@ import com.wayrapass.agent.dto.RouteSummary;
 import com.wayrapass.agent.dto.PunctualitySummary;
 import com.wayrapass.agent.dto.NextTripSummary;
 import com.wayrapass.agent.dto.CurrentTripSummary;
+import com.wayrapass.agent.dto.EnrollmentSummary;
+import com.wayrapass.agent.dto.StopSummary;
 import com.wayrapass.agent.tools.WayriaTools;
 import com.wayrapass.agent.tools.WayriaCoordinatorTools;
 import com.wayrapass.agent.tools.WayriaReassignmentTools;
+import com.wayrapass.agent.tools.WayriaEnrollmentTools;
 import com.wayrapass.exception.WayriaUnavailableException;
 import com.wayrapass.model.Role;
 import com.wayrapass.model.AiActionStatus;
@@ -56,6 +59,7 @@ public class AgentService {
     private final WayriaTools tools;
     private final WayriaCoordinatorTools coordinatorTools;
     private final WayriaReassignmentTools reassignmentTools;
+    private final WayriaEnrollmentTools enrollmentTools;
     private final AiActionRequestRepository aiActions;
     private final com.wayrapass.service.PunctualityAnalyticsService analytics;
     private final ConcurrentHashMap<Long, Period> coordinatorPeriods = new ConcurrentHashMap<>();
@@ -64,6 +68,7 @@ public class AgentService {
     private final java.util.Set<Long> pendingCoordinatorRoutePunctuality = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<Long, String> routeContexts = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, ReassignmentContext> reassignmentContexts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, EnrollmentChangeContext> enrollmentChangeContexts = new ConcurrentHashMap<>();
 
     public ChatResponse chat(ChatRequest request) {
         try {
@@ -72,6 +77,10 @@ public class AgentService {
             if (user.getRole() == Role.COORDINATOR) {
                 ChatResponse coordinatorResponse = coordinatorResponse(message, user.getId());
                 if (coordinatorResponse != null) return coordinatorResponse;
+            }
+            if (user.getRole() == Role.STUDENT) {
+                ChatResponse enrollmentResponse = enrollmentChangeResponse(message, user.getId());
+                if (enrollmentResponse != null) return enrollmentResponse;
             }
             ChatResponse deterministic = criticalDataResponse(message, user.getRole(), user.getId());
             if (deterministic != null) return deterministic;
@@ -560,6 +569,168 @@ public class AgentService {
     }
 
     /**
+     * Deterministic, student-only enrollment change flow. A selection is only kept in
+     * memory until explicit confirmation; the write itself delegates to the manual
+     * enrollment transaction through WayriaEnrollmentTools.
+     */
+    private ChatResponse enrollmentChangeResponse(String message, Long userId) {
+        String normalized = normalizeIntent(message);
+        EnrollmentChangeContext context = enrollmentChangeContexts.get(userId);
+        if (context != null) {
+            if (isCancellation(normalized)) {
+                enrollmentChangeContexts.remove(userId);
+                return new ChatResponse("El cambio de inscripción fue cancelado. No se realizaron cambios.", null, null);
+            }
+            if (context.stage() == EnrollmentChangeStage.AWAITING_CONFIRMATION) {
+                if (!isExplicitConfirmation(normalized)) {
+                    return new ChatResponse("¿Confirmas cambiar tu inscripción a " + context.selectedRoute().code()
+                            + " con el paradero " + context.selectedStop().name() + "?", null, null);
+                }
+                try {
+                    EnrollmentSummary updated = enrollmentTools.confirmEnrollmentChange(
+                            context.selectedRoute().routeId(), context.selectedStop().stopId());
+                    enrollmentChangeContexts.remove(userId);
+                    String changed = context.mode() == EnrollmentChangeMode.STOP_ONLY
+                            ? "Tu paradero de embarque se actualizó correctamente a " + updated.stopName() + "."
+                            : "Tu ruta y paradero se actualizaron correctamente: " + updated.routeCode()
+                            + " — " + updated.stopName() + ".";
+                    return new ChatResponse(changed, null, null);
+                } catch (com.wayrapass.exception.BusinessRuleException | com.wayrapass.exception.ConflictException
+                         | com.wayrapass.exception.ResourceNotFoundException exception) {
+                    enrollmentChangeContexts.remove(userId);
+                    return new ChatResponse("No se pudo confirmar el cambio: " + exception.getMessage(), null, null);
+                }
+            }
+            if (context.stage() == EnrollmentChangeStage.AWAITING_ROUTE) {
+                return selectEnrollmentRoute(userId, context, message);
+            }
+            return selectEnrollmentStop(userId, context, message);
+        }
+
+        EnrollmentChangeMode mode = enrollmentChangeIntent(normalized);
+        if (mode == null) return null;
+        EnrollmentSummary current = enrollmentTools.currentEnrollment();
+        if (current == null) {
+            return new ChatResponse("No tienes una inscripción vigente para modificar.", null, null);
+        }
+        if (mode == EnrollmentChangeMode.STOP_ONLY) {
+            List<StopSummary> stops = enrollmentTools.eligibleStops(current.routeId());
+            if (stops.isEmpty()) {
+                return new ChatResponse("No encontré otros paraderos elegibles en tu ruta actual.", null, null);
+            }
+            EnrollmentChangeContext next = new EnrollmentChangeContext(mode, current, null, stops,
+                    new RouteSummary(current.routeId(), current.routeCode(), current.routeName(), null, null, null, null),
+                    null, EnrollmentChangeStage.AWAITING_STOP);
+            enrollmentChangeContexts.put(userId, next);
+            return availableStopsResponse(current.routeCode(), stops);
+        }
+        List<RouteSummary> routes = enrollmentTools.eligibleRoutes().stream()
+                .filter(route -> !route.routeId().equals(current.routeId())).toList();
+        if (routes.isEmpty()) {
+            return new ChatResponse("No encontré otra ruta elegible para tu inscripción.", null, null);
+        }
+        EnrollmentChangeContext next = new EnrollmentChangeContext(mode, current, routes, null, null, null,
+                EnrollmentChangeStage.AWAITING_ROUTE);
+        enrollmentChangeContexts.put(userId, next);
+        return availableRoutesResponse(routes);
+    }
+
+    private ChatResponse selectEnrollmentRoute(Long userId, EnrollmentChangeContext context, String message) {
+        RouteSummary selected = selectRoute(context.routes(), message);
+        if (selected == null) {
+            return new ChatResponse("No reconocí esa ruta. " + availableRoutesResponse(context.routes()).message(), null, null);
+        }
+        List<StopSummary> stops = enrollmentTools.eligibleStops(selected.routeId());
+        if (stops.isEmpty()) {
+            return new ChatResponse("No encontré paraderos elegibles para " + selected.code()
+                    + ". Elige otra ruta.", null, null);
+        }
+        EnrollmentChangeContext next = context.withRoute(selected, stops);
+        enrollmentChangeContexts.put(userId, next);
+        return availableStopsResponse(selected.code(), stops);
+    }
+
+    private ChatResponse selectEnrollmentStop(Long userId, EnrollmentChangeContext context, String message) {
+        StopSummary selected = selectStop(context.stops(), message);
+        if (selected == null) {
+            if (matchesName(message, context.currentEnrollment().stopName())) {
+                return new ChatResponse("Ese ya es tu paradero de embarque actual. Elige otro paradero o cancela el cambio.", null, null);
+            }
+            return new ChatResponse("No reconocí ese paradero. "
+                    + availableStopsResponse(context.selectedRoute().code(), context.stops()).message(), null, null);
+        }
+        EnrollmentChangeContext next = context.withStop(selected);
+        enrollmentChangeContexts.put(userId, next);
+        if (context.mode() == EnrollmentChangeMode.STOP_ONLY) {
+            return new ChatResponse("¿Confirmas cambiar tu paradero de embarque a " + selected.name() + "?", null, null);
+        }
+        return new ChatResponse("¿Confirmas cambiar tu inscripción a " + context.selectedRoute().code()
+                + " con el paradero " + selected.name() + "?", null, null);
+    }
+
+    private ChatResponse availableRoutesResponse(List<RouteSummary> routes) {
+        String options = numbered(routes, route -> route.code() + " — " + route.name());
+        return new ChatResponse("Estas son las rutas disponibles:\n" + options + "\n¿Cuál deseas seleccionar?", routes, null);
+    }
+
+    private ChatResponse availableStopsResponse(String routeCode, List<StopSummary> stops) {
+        return new ChatResponse("Estos son los paraderos disponibles de " + routeCode + ":\n"
+                + numbered(stops, StopSummary::name) + "\n¿A cuál deseas cambiar?", null, null);
+    }
+
+    private <T> String numbered(List<T> values, java.util.function.Function<T, String> label) {
+        StringBuilder output = new StringBuilder();
+        for (int index = 0; index < values.size(); index++) {
+            if (index > 0) output.append('\n');
+            output.append(index + 1).append(". ").append(label.apply(values.get(index)));
+        }
+        return output.toString();
+    }
+
+    private RouteSummary selectRoute(List<RouteSummary> routes, String message) {
+        Integer index = selectedOption(message);
+        if (index != null && index > 0 && index <= routes.size()) return routes.get(index - 1);
+        return routes.stream().filter(route -> mentionsIdentifier(message, route.code()) || matchesName(message, route.name()))
+                .findFirst().orElse(null);
+    }
+
+    private StopSummary selectStop(List<StopSummary> stops, String message) {
+        Integer index = selectedOption(message);
+        if (index != null && index > 0 && index <= stops.size()) return stops.get(index - 1);
+        return stops.stream().filter(stop -> matchesName(message, stop.name())).findFirst().orElse(null);
+    }
+
+    private Integer selectedOption(String message) {
+        String value = normalizeIntent(message);
+        Matcher numeric = Pattern.compile("(?:opcion|opción|numero|número|el|la)?\\s*(\\d+)(?:a|o|er|do|ro)?\\b").matcher(value);
+        if (numeric.find()) return Integer.parseInt(numeric.group(1));
+        if (value.matches(".*\\b(primero|primera)\\b.*")) return 1;
+        if (value.matches(".*\\b(segundo|segunda)\\b.*")) return 2;
+        if (value.matches(".*\\b(tercero|tercera)\\b.*")) return 3;
+        if (value.matches(".*\\b(cuarto|cuarta)\\b.*")) return 4;
+        if (value.matches(".*\\b(quinto|quinta)\\b.*")) return 5;
+        return null;
+    }
+
+    private boolean matchesName(String message, String name) {
+        String candidate = normalizeIntent(name);
+        return !candidate.isBlank() && normalizeIntent(message).contains(candidate);
+    }
+
+    private EnrollmentChangeMode enrollmentChangeIntent(String normalized) {
+        boolean change = normalized.contains("cambiar") || normalized.contains("cambio") || normalized.contains("modificar")
+                || normalized.contains("actualizar");
+        if (!change) return null;
+        if (normalized.contains("paradero") || normalized.contains("embarque")) return EnrollmentChangeMode.STOP_ONLY;
+        return normalized.contains("ruta") ? EnrollmentChangeMode.ROUTE_AND_STOP : null;
+    }
+
+    private String normalizeIntent(String value) {
+        return Normalizer.normalize(value == null ? "" : value, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT).trim();
+    }
+
+    /**
      * Schedules, stops, route codes and live status are critical values.  For these explicit
      * intents we render the Tool result directly instead of allowing the model to summarize it.
      */
@@ -747,6 +918,22 @@ public class AgentService {
     }
 
     private record Period(LocalDate from, LocalDate to) {}
+    private enum EnrollmentChangeMode { STOP_ONLY, ROUTE_AND_STOP }
+    private enum EnrollmentChangeStage { AWAITING_ROUTE, AWAITING_STOP, AWAITING_CONFIRMATION }
+    private record EnrollmentChangeContext(EnrollmentChangeMode mode, EnrollmentSummary currentEnrollment,
+                                           List<RouteSummary> routes, List<StopSummary> stops,
+                                           RouteSummary selectedRoute, StopSummary selectedStop,
+                                           EnrollmentChangeStage stage) {
+        private EnrollmentChangeContext withRoute(RouteSummary route, List<StopSummary> routeStops) {
+            return new EnrollmentChangeContext(mode, currentEnrollment, routes, routeStops, route, null,
+                    EnrollmentChangeStage.AWAITING_STOP);
+        }
+
+        private EnrollmentChangeContext withStop(StopSummary stop) {
+            return new EnrollmentChangeContext(mode, currentEnrollment, routes, stops, selectedRoute, stop,
+                    EnrollmentChangeStage.AWAITING_CONFIRMATION);
+        }
+    }
     private enum ReassignmentStage { AWAITING_TRIP, AWAITING_RESOURCE_SELECTION, AWAITING_CONFIRMATION }
     private record ReassignmentContext(String resourceType, String routeCode, Long tripId, LocalTime tripTime,
                                        Long selectedResourceId, String selectedResourceLabel, Long actionId,
